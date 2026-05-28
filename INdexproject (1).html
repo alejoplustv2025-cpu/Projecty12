@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Rapid Flappy</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #121212;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Press Start 2P', monospace;
+            user-select: none;
+            -webkit-user-select: none;
+            /* Evita el scroll elástico en iOS dentro de Telegram */
+            position: fixed;
+            width: 100%;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100%;
+            max-width: 430px;
+            height: 100vh;
+            max-height: 860px;
+            box-shadow: 0 0 30px rgba(0,0,0,0.8);
+            overflow: hidden;
+        }
+
+        canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            pointer-events: none;
+            box-sizing: border-box;
+        }
+
+        .menu-title {
+            color: #FFFFFF;
+            font-size: 22px;
+            text-align: center;
+            text-shadow: 3px 3px 0px #000;
+            margin-bottom: 40px;
+            line-height: 1.5;
+        }
+
+        .btn {
+            width: 220px;
+            padding: 15px 0;
+            font-family: 'Press Start 2P', monospace;
+            font-size: 14px;
+            color: #FFFFFF;
+            border: 3px solid #000000;
+            border-radius: 8px;
+            cursor: pointer;
+            pointer-events: auto;
+            margin-bottom: 15px;
+            text-shadow: 2px 2px 0px #000;
+            box-shadow: inset 0px -4px 0px rgba(0,0,0,0.3);
+            transition: transform 0.05s;
+        }
+
+        .btn:active {
+            transform: scale(0.95);
+        }
+
+        .btn-start { background-color: #5aa2e0; }
+        .btn-settings { background-color: #d86d27; }
+        .btn-scores { background-color: #eed643; }
+
+        .credits {
+            position: absolute;
+            bottom: 20px;
+            color: #FFFFFF;
+            font-size: 7px;
+            text-align: center;
+            line-height: 1.8;
+            text-shadow: 1px 1px 0px #000;
+            width: 100%;
+        }
+
+        #score-display {
+            position: absolute;
+            top: 40px;
+            color: white;
+            font-size: 26px;
+            text-shadow: 3px 3px 0px #000;
+            display: none;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas"></canvas>
+    
+    <div id="ui-layer">
+        <div id="main-menu" style="display: flex; flex-direction: column; align-items: center;">
+            <h1 class="menu-title">RAPID<br>FLAPPY</h1>
+            <button class="btn btn-start" onclick="changeState('PLAYING')">START</button>
+            <button class="btn btn-settings">SETTINGS</button>
+            <button class="btn btn-scores">SCORES</button>
+            <div class="credits">NON PROFITABLE, OPEN SOURCE GAME<br>© ASTEMIR ELEEV & TG APP</div>
+        </div>
+
+        <div id="game-over-menu" style="display: none; flex-direction: column; align-items: center;">
+            <h1 class="menu-title" style="color: #e74c3c;">GAME OVER</h1>
+            <p id="final-score" style="color: white; font-size: 12px; text-shadow: 2px 2px 0px #000; margin-bottom: 20px;"></p>
+            <button class="btn btn-start" onclick="changeState('PLAYING')">RETRY</button>
+            <button class="btn btn-scores" onclick="changeState('MENU')">MENU</button>
+        </div>
+
+        <div id="score-display">SCORE 0</div>
+    </div>
+</div>
+
+<script>
+    // Inicialización del SDK de Telegram
+    const tg = window.Telegram ? window.Telegram.WebApp : null;
+    if (tg) {
+        tg.ready();
+        tg.expand(); // Expande la app a pantalla completa en el móvil
+        
+        // Configurar colores de la barra superior según Telegram
+        if(tg.setHeaderColor) tg.setHeaderColor('secondary_bg_color');
+        
+        // Deshabilitar el gesto "Swipe Down to Close" para que no cierre el juego al jugar
+        if(tg.disableVerticalSwipes) tg.disableVerticalSwipes();
+    }
+
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    const mainMenu = document.getElementById('main-menu');
+    const gameOverMenu = document.getElementById('game-over-menu');
+    const scoreDisplay = document.getElementById('score-display');
+
+    function resizeCanvas() {
+        const container = document.getElementById('game-container');
+        canvas.width = container.clientWidth * window.devicePixelRatio;
+        canvas.height = container.clientHeight * window.devicePixelRatio;
+        ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    const getWidth = () => canvas.width / window.devicePixelRatio;
+    const getHeight = () => canvas.height / window.devicePixelRatio;
+
+    let currentState = 'MENU'; 
+    let score = 0;
+
+    // --- SISTEMA DE PARTÍCULAS ---
+    const snowflakes = [];
+    function createSnowflake() {
+        return {
+            x: Math.random() * getWidth(),
+            y: Math.random() * -20,
+            radius: Math.random() * 3 + 1,
+            density: Math.random() * 1 + 0.5,
+            opacity: Math.random() * 0.6 + 0.4
+        };
+    }
+    for (let i = 0; i < 60; i++) {
+        snowflakes.push({
+            x: Math.random() * 430,
+            y: Math.random() * 860,
+            radius: Math.random() * 3 + 1,
+            density: Math.random() * 1 + 0.5,
+            opacity: Math.random() * 0.6 + 0.4
+        });
+    }
+
+    // --- COMPONENTES DEL JUEGO ---
+    const bird = {
+        x: 90,
+        y: 300,
+        radius: 16,
+        gravity: 0.4,       
+        velocity: 0,
+        jump: -6.8,
+        angle: 0,
+        
+        draw() {
+            ctx.save();
+            ctx.translate(this.x, this.y);
+            
+            this.angle = Math.min(Math.PI / 4, Math.max(-Math.PI / 8, this.velocity * 0.04));
+            ctx.rotate(this.angle);
+
+            // Cuerpo principal (azul claro)
+            ctx.beginPath();
+            ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = '#89c3eb';
+            ctx.fill();
+            ctx.lineWidth = 2.5;
+            ctx.strokeStyle = '#000';
+            ctx.stroke();
+
+            // Ala
+            ctx.beginPath();
+            ctx.ellipse(-8, 2, 8, 5, Math.PI/6, 0, Math.PI*2);
+            ctx.fillStyle = '#4a90e2';
+            ctx.fill();
+            ctx.stroke();
+
+            // Ojo
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(4, -7, 6, 6);
+            ctx.strokeStyle = '#000';
+            ctx.strokeRect(4, -7, 6, 6);
+            ctx.fillStyle = '#000';
+            ctx.fillRect(7, -5, 3, 3);
+
+            // Pico
+            ctx.fillStyle = '#f5a623';
+            ctx.beginPath();
+            ctx.moveTo(14, -2);
+            ctx.lineTo(24, 2);
+            ctx.lineTo(14, 6);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            // Sombrero de copa
+            ctx.fillStyle = '#4a4a4a';
+            ctx.fillRect(-10, -20, 16, 6); 
+            ctx.fillRect(-7, -32, 11, 12); 
+            ctx.fillStyle = '#000';
+            ctx.strokeRect(-10, -20, 16, 6);
+            ctx.strokeRect(-7, -32, 11, 12);
+
+            ctx.restore();
+        },
+        update() {
+            if (currentState === 'PLAYING') {
+                this.velocity += this.gravity;
+                this.y += this.velocity;
+
+                const floorY = getHeight() - 90;
+                if (this.y + this.radius >= floorY) {
+                    this.y = floorY - this.radius;
+                    changeState('GAMEOVER');
+                }
+                if (this.y - this.radius <= 0) {
+                    this.y = this.radius;
+                    this.velocity = 0;
+                }
+            }
+        },
+        flap() {
+            this.velocity = this.jump;
+        }
+    };
+
+    // --- MANEJO DE TUBERÍAS ---
+    const pipes = [];
+    const pipeWidth = 70;
+    const pipeGap = 150; 
+    const pipeSpeed = 2.6;
+    let spawnTimer = 0;
+
+    function updatePipes() {
+        if (currentState !== 'PLAYING') return;
+
+        spawnTimer++;
+        if (spawnTimer >= 100) {
+            const minHeight = 80;
+            const maxHeight = (getHeight() - 90) - pipeGap - minHeight;
+            const topHeight = Math.floor(Math.random() * (maxHeight - minHeight + 1) + minHeight);
+            
+            pipes.push({
+                x: getWidth(),
+                top: topHeight,
+                passed: false
+            });
+            spawnTimer = 0;
+        }
+
+        for (let i = pipes.length - 1; i >= 0; i--) {
+            pipes[i].x -= pipeSpeed;
+
+            const pipeXEnd = pipes[i].x + pipeWidth;
+            const bottomY = pipes[i].top + pipeGap;
+
+            if (bird.x + bird.radius - 3 > pipes[i].x && bird.x - bird.radius + 3 < pipeXEnd) {
+                if (bird.y - bird.radius + 3 < pipes[i].top || bird.y + bird.radius - 3 > bottomY) {
+                    changeState('GAMEOVER');
+                }
+            }
+
+            if (!pipes[i].passed && pipes[i].x + pipeWidth / 2 < bird.x) {
+                pipes[i].passed = true;
+                score++;
+                scoreDisplay.innerText = `SCORE ${score}`;
+                if (tg && tg.HapticFeedback) {
+                    tg.HapticFeedback.impactOccurred('light');
+                }
+            }
+
+            if (pipes[i].x + pipeWidth < 0) {
+                pipes.splice(i, 1);
+            }
+        }
+    }
+
+    function drawPipes() {
+        pipes.forEach(pipe => {
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = '#000000';
+
+            let gradTop = ctx.createLinearGradient(pipe.x, 0, pipe.x + pipeWidth, 0);
+            gradTop.addColorStop(0, '#7bcbbb');
+            gradTop.addColorStop(0.3, '#aee5db');
+            gradTop.addColorStop(1, '#529b8d');
+            ctx.fillStyle = gradTop;
+            
+            ctx.fillRect(pipe.x, 0, pipeWidth, pipe.top);
+            ctx.strokeRect(pipe.x, -5, pipeWidth, pipe.top + 5);
+            ctx.fillRect(pipe.x - 4, pipe.top - 24, pipeWidth + 8, 24);
+            ctx.strokeRect(pipe.x - 4, pipe.top - 24, pipeWidth + 8, 24);
+
+            const bY = pipe.top + pipeGap;
+            const bH = (getHeight() - 90) - bY;
+            let gradBot = ctx.createLinearGradient(pipe.x, bY, pipe.x + pipeWidth, bY);
+            gradBot.addColorStop(0, '#7bcbbb');
+            gradBot.addColorStop(0.3, '#aee5db');
+            gradBot.addColorStop(1, '#529b8d');
+            ctx.fillStyle = gradBot;
+
+            ctx.fillRect(pipe.x, bY, pipeWidth, bH);
+            ctx.strokeRect(pipe.x, bY, pipeWidth, bH + 5);
+            ctx.fillRect(pipe.x - 4, bY, pipeWidth + 8, 24);
+            ctx.strokeRect(pipe.x - 4, bY, pipeWidth + 8, 24);
+        });
+    }
+
+    function drawBackground() {
+        const w = getWidth();
+        const h = getHeight();
+
+        let skyGrad = ctx.createLinearGradient(0, 0, 0, h);
+        skyGrad.addColorStop(0, '#6fa1ba');
+        skyGrad.addColorStop(0.6, '#9cbccb');
+        skyGrad.addColorStop(1, '#cedee5');
+        ctx.fillStyle = skyGrad;
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.fillStyle = '#8da6b5';
+        ctx.beginPath();
+        ctx.moveTo(0, h - 90);
+        ctx.lineTo(w * 0.2, h - 280);
+        ctx.lineTo(w * 0.5, h - 160);
+        ctx.lineTo(w * 0.8, h - 310);
+        ctx.lineTo(w, h - 90);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#f0f5f7';
+        ctx.fillRect(0, h - 90, w, 90);
+        ctx.fillStyle = '#b8cbd3';
+        ctx.fillRect(0, h - 90, w, 6);
+    }
+
+    function updateAndDrawSnow() {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+        for (let i = 0; i < snowflakes.length; i++) {
+            let p = snowflakes[i];
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+            ctx.fill();
+
+            p.y += p.density * 1.2;
+            p.x += Math.sin(p.y * 0.02) * 0.5;
+
+            if (p.y > getHeight() - 90) {
+                snowflakes[i] = createSnowflake();
+            }
+        }
+    }
+
+    function changeState(newState) {
+        currentState = newState;
+        
+        if (newState === 'MENU') {
+            mainMenu.style.display = 'flex';
+            gameOverMenu.style.display = 'none';
+            scoreDisplay.style.display = 'none';
+            resetGameplay();
+        } else if (newState === 'PLAYING') {
+            mainMenu.style.display = 'none';
+            gameOverMenu.style.display = 'none';
+            scoreDisplay.style.display = 'block';
+            score = 0;
+            scoreDisplay.innerText = `SCORE ${score}`;
+            resetGameplay();
+        } else if (newState === 'GAMEOVER') {
+            mainMenu.style.display = 'none';
+            gameOverMenu.style.display = 'flex';
+            document.getElementById('final-score').innerText = `TOTAL SCORE: ${score}`;
+            if (tg && tg.HapticFeedback) {
+                tg.HapticFeedback.notificationOccurred('error');
+            }
+        }
+    }
+
+    function resetGameplay() {
+        bird.y = 300;
+        bird.velocity = 0;
+        pipes.length = 0;
+        spawnTimer = 80; 
+    }
+
+    function triggerAction(e) {
+        if (currentState === 'PLAYING') {
+            bird.flap();
+        }
+        // Evita comportamientos táctiles por defecto molestos en Telegram
+        if (e && e.cancelable) e.preventDefault();
+    }
+
+    // Eventos optimizados para móviles y Telegram
+    window.addEventListener('touchstart', triggerAction, { passive: false });
+    window.addEventListener('mousedown', (e) => {
+        if (e.target.tagName !== 'BUTTON') {
+            triggerAction(e);
+        }
+    });
+
+    function loop() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        bird.update();
+        updatePipes();
+
+        drawBackground();
+        updateAndDrawSnow(); 
+        drawPipes();
+        bird.draw();
+
+        requestAnimationFrame(loop);
+    }
+
+    loop();
+</script>
+</body>
+</html>
